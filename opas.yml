@@ -1,0 +1,58 @@
+name: Hae Suomen ohjelmaopas
+
+# Hakee Suomen TV-kanavien ohjelmatiedot kahdesti vuorokaudessa (noin klo 3.17 ja 15.17 Suomen aikaa)
+# ja tallentaa ne tiedostoon guide-fi.xml.gz, jonka TV-selain-sovellus lukee.
+on:
+  schedule:
+    - cron: '17 1,13 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  grab:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Lataa iptv-org:n opastyökalu
+        run: |
+          git clone --depth 1 -b master https://github.com/iptv-org/epg.git epg
+          cd epg && npm install --no-audit --no-fund
+
+      - name: Valmistele kanavalista
+        run: |
+          python3 - <<'EOF'
+          import re
+          src = open('epg/sites/iltalehti.fi/iltalehti.fi.channels.xml', encoding='utf-8').read()
+          def fix(m):
+              tag, name = m.group(1), m.group(2)
+              if 'xmltv_id=""' in tag:
+                  slug = re.sub(r'[^A-Za-z0-9]', '', name) or 'Kanava'
+                  tag = tag.replace('xmltv_id=""', f'xmltv_id="{slug}.fi"')
+              return tag + name + '</channel>'
+          out = re.sub(r'(<channel\b[^>]*>)([^<]*)</channel>', fix, src)
+          open('fi.channels.xml', 'w', encoding='utf-8').write(out)
+          print('Kanavia:', out.count('<channel '))
+          EOF
+
+      - name: Hae ohjelmatiedot
+        working-directory: epg
+        run: npm run grab --- --channels=../fi.channels.xml --output=../guide-fi.xml --days=2 --maxConnections=5
+
+      - name: Tallenna opas
+        run: |
+          test -s guide-fi.xml
+          echo "Ohjelmia: $(grep -c '<programme' guide-fi.xml)"
+          gzip -9 -n -c guide-fi.xml > guide-fi.xml.gz
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          git add guide-fi.xml.gz
+          git diff --cached --quiet || git commit -m "Ohjelmaopas päivitetty"
+          git push
